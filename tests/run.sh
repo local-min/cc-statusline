@@ -175,6 +175,79 @@ both=$(echo '{"cwd":"/tmp","context_window":{"used_percentage":80,"total_input_t
 check    "usage warning wins when both fire" "70%+" "$both"
 checknot "token warning suppressed when both fire" "300k+" "$both"
 
+# CCSL_CTX_BASIS: from Claude Code v2.1.336 used_percentage counts against the
+# auto-compact window (400K by default on a 1M model). native (default) shows
+# it as sent; full measures total_input_tokens against context_window_size.
+slx() { env "$@" CCSL_NO_COLOR=1 bash "$SL"; }   # stdin → output, extra env vars
+cu_300k='"current_usage":{"input_tokens":10,"cache_creation_input_tokens":1000,"cache_read_input_tokens":298990,"output_tokens":500}'
+# 1M window, 300k input tokens: v2.1.336+ with a 400K auto-compact window …
+j_new='{"cwd":"/tmp","context_window":{"total_input_tokens":300000,"context_window_size":1000000,"used_percentage":75,'"$cu_300k"'}}'
+# … and an older Claude Code, or auto-compact off (whole-window used_percentage).
+j_old='{"cwd":"/tmp","context_window":{"total_input_tokens":300000,"context_window_size":1000000,"used_percentage":30,'"$cu_300k"'}}'
+new_native=$(printf '%s' "$j_new" | sl)
+check    "native (default) shows used_percentage as sent" "75%" "$new_native"
+check    "native warns on the auto-compact basis" "70%+" "$new_native"
+new_full=$(printf '%s' "$j_new" | slx CCSL_CTX_BASIS=full)
+check    "full measures against the whole window" "██████░░░░░░░░░░░░░░ 30%" "$new_full"
+checknot "full ignores used_percentage" "75%" "$new_full"
+checknot "full does not warn at 30%" "%+" "$new_full"
+check    "CCSL_CTX_BASIS=native is the default" "75%" "$(printf '%s' "$j_new" | slx CCSL_CTX_BASIS=native)"
+check    "an unknown CCSL_CTX_BASIS falls back to native" "75%" "$(printf '%s' "$j_new" | slx CCSL_CTX_BASIS=bogus)"
+check    "whole-window used_percentage: native 30%" "30%" "$(printf '%s' "$j_old" | sl)"
+check    "whole-window used_percentage: full 30%" "30%" "$(printf '%s' "$j_old" | slx CCSL_CTX_BASIS=full)"
+check    "full without used_percentage" "30%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":300000,"context_window_size":1000000}}' | slx CCSL_CTX_BASIS=full)"
+# Without total_input_tokens: input + cache writes + cache reads (not output).
+check    "full without total_input_tokens uses current_usage input only" "25%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"context_window_size":200000,"current_usage":{"input_tokens":1000,"cache_creation_input_tokens":9000,"cache_read_input_tokens":40000,"output_tokens":50000}}}' | slx CCSL_CTX_BASIS=full)"
+for size in '' ',"context_window_size":0' ',"context_window_size":"1000000"' ',"context_window_size":-5'; do
+  out=$(printf '{"cwd":"/tmp","context_window":{"total_input_tokens":300000,"used_percentage":75%s}}' "$size" | slx CCSL_CTX_BASIS=full)
+  check    "full with an unusable window size ($size) → --%" "--%" "$out"
+  checknot "full with an unusable window size ($size) does not borrow used_percentage" "75%" "$out"
+done
+check    "full with 0 tokens and no current_usage → --%" "--%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":0,"context_window_size":1000000,"used_percentage":0}}' | slx CCSL_CTX_BASIS=full)"
+# Rounded like Claude Code (Math.round), so full equals the pre-v2.1.336 figure.
+r694=$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":694000,"context_window_size":1000000,"used_percentage":99}}' | slx CCSL_CTX_BASIS=full)
+check    "full rounds 69.4% down" "69%" "$r694"
+checknot "full does not warn at 69.4%" "%+" "$r694"
+r695=$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":695000,"context_window_size":1000000,"used_percentage":99}}' | slx CCSL_CTX_BASIS=full)
+check    "full rounds 69.5% up" "░ 70% ⚠" "$r695"
+check    "full warns at a rounded 70%" "70%+" "$r695"
+check    "full warns in a 200k window" "75% ⚠ 70%+" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":150000,"context_window_size":200000}}' | slx CCSL_CTX_BASIS=full)"
+check    "full is capped at 100%" "100%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":1200000,"context_window_size":1000000}}' | slx CCSL_CTX_BASIS=full)"
+full_both=$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":800000,"context_window_size":1000000,"used_percentage":99}}' | slx CCSL_CTX_BASIS=full CCSL_CTX_WARN_K=300)
+check    "full: usage warning wins over the token warning" "80% ⚠ 70%+" "$full_both"
+checknot "full: token warning suppressed when both fire" "300k+" "$full_both"
+check    "full: token warning alone below the percentage threshold" "35% ⚠ 300k+" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":350000,"context_window_size":1000000}}' | slx CCSL_CTX_BASIS=full CCSL_CTX_WARN_K=300)"
+check    "native: a real 0% is shown as 0%" "░ 0%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"total_input_tokens":3000,"context_window_size":1000000,"used_percentage":0,"current_usage":{"input_tokens":3000}},"prompt_cache":{"warm":true}}' | sl)"
+
+# After /compact, current_usage may also come as all zeros instead of null.
+cu_zero='"current_usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}'
+j_zero='{"cwd":"/tmp","context_window":{"total_input_tokens":0,"context_window_size":1000000,"used_percentage":0,'"$cu_zero"'},"prompt_cache":{"warm":true}}'
+for basis in native full; do
+  out=$(printf '%s' "$j_zero" | slx CCSL_CTX_BASIS="$basis")
+  check    "$basis: all-zero current_usage after a response → compacted" "↺ compacted" "$out"
+  checknot "$basis: all-zero current_usage is not shown as 0%" "░ 0%" "$out"
+done
+check    "all-zero current_usage before any response → --%" "--%" \
+  "$(printf '%s' '{"cwd":"/tmp","context_window":{"used_percentage":0,'"$cu_zero"'}}' | sl)"
+# Stale figures beside an empty current_usage must neither show nor warn.
+j_zero_stale='{"cwd":"/tmp","context_window":{"total_input_tokens":900000,"context_window_size":1000000,"used_percentage":90,'"$cu_zero"'},"prompt_cache":{"warm":true}}'
+j_null_stale='{"cwd":"/tmp","context_window":{"total_input_tokens":900000,"context_window_size":1000000,"used_percentage":90,"current_usage":null},"prompt_cache":{"warm":true}}'
+for j in "$j_zero_stale" "$j_null_stale"; do
+  for basis in native full; do
+    out=$(printf '%s' "$j" | slx CCSL_CTX_BASIS="$basis" CCSL_CTX_WARN_K=300)
+    check    "$basis: stale figures beside empty usage → compacted" "↺ compacted" "$out"
+    checknot "$basis: stale figures beside empty usage are not shown" "90%" "$out"
+    checknot "$basis: stale figures beside empty usage never warn" "⚠" "$out"
+  done
+done
+
 checknot "non-numeric rate limit hidden" "5h" \
   "$(echo '{"cwd":"/tmp","rate_limits":{"five_hour":{"used_percentage":"oops"}}}' | sl)"
 
