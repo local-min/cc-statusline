@@ -207,6 +207,7 @@ Claude Code は、最初の API 呼び出しの前に `context_window.current_us
 
 - しきい値（デフォルト 200K トークン）を超えた会話を約 1 時間放置すると、Claude Code は [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction) で会話を要約します。席を外して戻ったときに `↺ compacted` が出ているのはこのためです。しきい値や ON/OFF は [idle compaction の設定](#idle-compaction-の設定claude-code-側) で変えられます
 - 使用率が分からない間は、`CCSL_CTX_WARN_PCT` / `CCSL_CTX_WARN_K` の警告も出しません（compaction 前のトークン数が残っていても誤って警告しないため）
+- **既知の制約**：compaction の後にセッションを終了して `claude --resume` で再開すると、最初の応答が届くまで、compaction 前の使用率（と警告）が表示されることがあります。Claude Code 側の不具合です（[anthropics/claude-code#114224](https://github.com/anthropics/claude-code/issues/114224)）。このとき渡される JSON は、本当に使用率が高いときと区別できません。そのため、スクリプトでは推測で隠さずにそのまま表示します。次の応答で正しい値に戻ります
 - `native` で `used_percentage` が無い場合（`used_percentage` を渡さない古い Claude Code）は、ウィンドウ全体に対する割合を計算して表示します。その頃の `used_percentage` もウィンドウ全体に対する割合だったためです
 - 入力トークン数は `total_input_tokens` を使い、無ければ公式と同じ計算式（`input_tokens + cache_creation_input_tokens + cache_read_input_tokens`。出力トークンは含めない）で `current_usage` から求めます
 - `full` で `context_window_size` が無い・`0` 以下・数値でないときは `--%` と表示します（`used_percentage` で代用すると基準が黙って変わってしまうため）
@@ -247,6 +248,7 @@ idle compaction は Claude Code 本体の機能で、このスクリプトの設
 | 5h が出ず 7d だけになる | Ultra プランなら仕様どおりです（5 時間制限がありません）。Pro / Max で放置後にこうなった場合は、5時間枠がリセットされ、Claude Code が JSON からその枠を外したためです。次の応答で再び表示されます |
 | Fable の週制限が表示されない | Claude Code（v2.1.322 時点）がステータスラインの JSON に含めていないためです。`/usage` で確認してください |
 | Claude Code を v2.1.336 以降に上げたら、コンテキスト使用率が急に上がった / `⚠ 70%+` が早く出る | `used_percentage` が auto-compact window に対する割合に変わったためです（1M のモデルの既定は 400K）。ウィンドウ全体に対する割合で見たい場合は `CCSL_CTX_BASIS=full` を指定してください（[コンテキスト使用率の基準](#コンテキスト使用率の基準)） |
+| compaction の後に `--resume` で再開すると、使用率が compaction 前の高い値に戻る / `⚠ 70%+` が出る | Claude Code 側の不具合です（[anthropics/claude-code#114224](https://github.com/anthropics/claude-code/issues/114224)）。最初の応答が届くと正しい値に戻ります（[コンテキスト使用率が分からないとき](#コンテキスト使用率が分からないとき)） |
 | しばらく放置すると `↺ compacted` になる | idle compaction で会話が要約された直後の表示です。次の応答で実際の使用率に戻ります（[コンテキスト使用率が分からないとき](#コンテキスト使用率が分からないとき)） |
 | PR 番号がリンクにならない / 変な文字が出る | ターミナルが OSC 8 ハイパーリンクに対応していない可能性があります。`CCSL_LINKS=0` で普通の文字表示にできます |
 | PR 番号が表示されない | `gh auth login` でログイン済みか確認。対象ブランチに PR がない場合も非表示 |

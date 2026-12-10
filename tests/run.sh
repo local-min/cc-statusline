@@ -247,6 +247,16 @@ for j in "$j_zero_stale" "$j_null_stale"; do
     checknot "$basis: stale figures beside empty usage never warn" "⚠" "$out"
   done
 done
+# After /compact, /exit and --resume, Claude Code sends the pre-compaction
+# usage until the first response (anthropics/claude-code#114224). Nothing in
+# the JSON tells it apart from a live high figure — not even the missing
+# prompt_cache, which a plain resume lacks too — so it is shown, not guessed away.
+j_resumed='{"cwd":"/tmp","context_window":{"total_input_tokens":255541,"context_window_size":1000000,"used_percentage":85,"current_usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":255539,"output_tokens":0}}}'
+resumed=$(printf '%s' "$j_resumed" | sl)
+check    "usage without prompt_cache is still shown and warned on" "85% ⚠ 70%+" "$resumed"
+checknot "usage without prompt_cache is not taken for a compaction" "compacted" "$resumed"
+check    "full: usage without prompt_cache is still shown" "░ 26%" \
+  "$(printf '%s' "$j_resumed" | slx CCSL_CTX_BASIS=full)"
 
 checknot "non-numeric rate limit hidden" "5h" \
   "$(echo '{"cwd":"/tmp","rate_limits":{"five_hour":{"used_percentage":"oops"}}}' | sl)"
