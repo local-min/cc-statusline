@@ -12,6 +12,10 @@
 #   CCSL_SHOW_EFFORT  show effort level / fast mode         (1/0, default 1)
 #   CCSL_REPO_OWNER   show the repo as owner/name           (1/0, default 1)
 #   CCSL_LINKS        make the PR/MR number a clickable link (1/0, default 1)
+#   CCSL_CTX_BASIS    context-usage basis: native|full      (default native)
+#                     native = Claude Code's used_percentage (against the
+#                     auto-compact window from v2.1.336); full = against the
+#                     model's whole context window
 #   CCSL_CTX_WARN_PCT context-usage warning threshold (%)   (default 70, 0=off)
 #   CCSL_CTX_WARN_K   context-token warning threshold (k)   (default 0=off)
 #   CCSL_NO_COLOR=1   disable ANSI colors (the standard NO_COLOR is also honored)
@@ -113,6 +117,10 @@ rate_seg() { # $1=label  $2=pct  $3=resets_at  $4=strftime fmt  [$5=extra text a
   printf '%s' "$1 ${c}$2%${RST}${5:-}${when}"
 }
 
+# What the context percentage is measured against (see the jq pass below).
+CTX_BASIS=${CCSL_CTX_BASIS:-native}
+case "$CTX_BASIS" in native|full) ;; *) CTX_BASIS=native ;; esac
+
 # ─── Single jq pass: extract every field at once (one value per line) ───
 # `clean` strips control chars from every string so untrusted values (cwd,
 # model, branch via the repo dir, reset stamps) can neither inject ANSI nor
@@ -151,10 +159,32 @@ rate_seg() { # $1=label  $2=pct  $3=resets_at  $4=strftime fmt  [$5=extra text a
   while IFS=$'\t' read -r ex_l ex_p ex_k ex_r; do
     EX_LABEL+=("$ex_l"); EX_PCT+=("$ex_p"); EX_KIND+=("$ex_k"); EX_RESET+=("$ex_r")
   done
-} < <(printf '%s' "$JSON" | jq -r '
+} < <(printf '%s' "$JSON" | jq -r --arg basis "$CTX_BASIS" '
   def clean: if type == "string" then gsub("[[:cntrl:]]"; "") else (. | tostring) end;
   def o: if type == "object" then . else {} end;
   def pct: (tonumber? | floor) // "";
+  # Context helpers; . is the context_window object.
+  # Input tokens from current_usage (output tokens do not count).
+  def cu_input: [ .current_usage | .input_tokens, .cache_creation_input_tokens,
+                  .cache_read_input_tokens | numbers ] | add // 0;
+  # No live figure: current_usage is null before the first API response and
+  # null or all zeros after a compaction until the next one. A real response
+  # always has input tokens (the system prompt), so all zeros is never live.
+  def ctx_empty: (has("current_usage") and .current_usage == null)
+                 or ((.current_usage | type) == "object" and cu_input == 0);
+  # Percent of the whole context window, rounded the way Claude Code rounds
+  # used_percentage (Math.round), so it equals what Claude Code sent before
+  # v2.1.336. Tokens come from total_input_tokens, or else from current_usage.
+  # 0 tokens means nothing is known yet (Claude Code sends 0 until a response).
+  def full_pct:
+    ( if (.total_input_tokens | type) == "number" then .total_input_tokens
+      elif (.current_usage | type) == "object" then cu_input
+      else null end ) as $tokens
+    | if $tokens != null and $tokens > 0
+         and (.context_window_size | type) == "number" and .context_window_size > 0
+      then $tokens * 100 / .context_window_size + 0.5 | floor
+           | if . > 100 then 100 else . end
+      else "" end;
   # A short display name for a rate-limit window key. The status-line JSON has
   # only five_hour / seven_day / spend_limit today; this names any other window
   # Claude Code may add later (Claude Code calls seven_day_overage_included the
@@ -175,23 +205,22 @@ rate_seg() { # $1=label  $2=pct  $3=resets_at  $4=strftime fmt  [$5=extra text a
   ( (.model | o).display_name // ""                              | clean ),
   ( (.effort | o).level // ""                                    | clean ),
   ( if .fast_mode == true then "1" else "" end ),
-  # Context usage, or "" when it is not known. current_usage is null before the
-  # first API call and again after a compaction (manual, auto or idle) until the
-  # next call, so any used_percentage alongside it is not a live figure. When
-  # used_percentage alone is missing, rebuild it the documented way: input
-  # tokens only, against context_window_size.
+  # Context usage, or "" when it is not known. While current_usage is empty
+  # (see ctx_empty) any used_percentage or token total beside it is not live.
+  # native: used_percentage as Claude Code sends it. From v2.1.336 it counts
+  #   against the auto-compact window (400K by default on a 1M model), or the
+  #   whole window when auto-compact is off. A payload without it comes from a
+  #   Claude Code older than that field, when the whole window was the basis,
+  #   so it is rebuilt with full_pct.
+  # full: always against the whole window; used_percentage is never used.
   ( $cw
-    | if has("current_usage") and .current_usage == null then ""
-      elif (.used_percentage | type) == "number" then .used_percentage | floor
-      elif (.current_usage | type) == "object" and (.context_window_size | type) == "number"
-           and .context_window_size > 0 then
-        ([ .current_usage | .input_tokens, .cache_creation_input_tokens, .cache_read_input_tokens
-           | numbers ] | add // 0) * 100 / .context_window_size | floor
-      else "" end ),
-  # "compacted" when that null comes after the session has had an API response
-  # (prompt_cache only appears from then on), i.e. a compaction just finished.
-  ( if ($cw | has("current_usage")) and $cw.current_usage == null
-       and (.prompt_cache | type) == "object"
+    | if ctx_empty then ""
+      elif $basis == "native" and (.used_percentage | type) == "number"
+      then .used_percentage | floor
+      else full_pct end ),
+  # "compacted" when that empty usage comes after the session has had an API
+  # response (prompt_cache only appears from then on): a compaction just ended.
+  ( if ($cw | ctx_empty) and (.prompt_cache | type) == "object"
     then "compacted" else "" end ),
   ( $cw.total_input_tokens // 0                                  | clean ),
   # Each window is independently optional: a plan without a 5-hour limit
@@ -322,11 +351,14 @@ if [ "${CCSL_SHOW_CONTEXT:-1}" = "1" ]; then
   for ((i=0; i<E; i++)); do BAR+="░"; done
   BAR+="${RST}"
 
-  # Warn once the context window is filling up. The percentage is Claude Code's
-  # own figure against the real window (200k or 1M), so one threshold means the
+  # Warn once the context is filling up, on the same percentage the bar shows
+  # (CCSL_CTX_BASIS). It is relative to a window, so one threshold means the
   # same thing on every model — an absolute token count does not: 300k is 30% of
-  # a 1M window and never reached in a 200k one. The token threshold stays for
-  # anyone who wants a fixed cap (default off); the percentage wins when both fire.
+  # a 1M window and never reached in a 200k one. On the native basis it also
+  # fires before auto-compaction, which on a 1M model with the default 400K
+  # auto-compact window happens long before 70% of the whole window. The token
+  # threshold stays for anyone who wants a fixed cap (default off); the
+  # percentage wins when both fire.
   WARN_PCT=${CCSL_CTX_WARN_PCT:-70}
   case "$WARN_PCT"   in ''|*[!0-9]*) WARN_PCT=70 ;; esac
   WARN_K=${CCSL_CTX_WARN_K:-0}
