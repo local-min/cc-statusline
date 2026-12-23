@@ -38,6 +38,7 @@ Ultra プランには 5 時間制限がないため、4 行目は `💰 7d 8% (�
 - Claude Code v2.1.336 で `used_percentage` の意味が変わりました（[CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21336)、[公式ドキュメント](https://code.claude.com/docs/en/statusline#context-window-fields)）。v2.1.335 以前はウィンドウ全体に対する割合で、`full` はその頃と同じ数字になります
 - 1M のモデルは、既定（`auto`）では 400K 付近で自動 compaction されます（[公式ドキュメント](https://code.claude.com/docs/en/model-config#compaction-near-400k-on-a-1m-model)）。このとき `full` のバーは 40% 弱までしか伸びず、70% の警告は compaction より先には出ません。compaction が近いことを知りたい場合は `native` のままにしてください
 - auto-compact window は `/autocompact` や `autoCompactWindow` 設定で変えられます。`native` の 70% は、その window の 70% です
+- `/autocompact` の値はモデルごとに保存され、新しいモデルには引き継がれません（例：Opus 5.5 → 5.6。[CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21354)）。個別の値がないモデルにも同じ window を使うには、`~/.claude/settings.json` の最上位に `autoCompactWindow` を書きます（[公式ドキュメント](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window)）
 - 不正な値は `native` として扱います
 
 ### プランごとのレートリミット表示
@@ -248,6 +249,7 @@ idle compaction は Claude Code 本体の機能で、このスクリプトの設
 | 5h が出ず 7d だけになる | Ultra プランなら仕様どおりです（5 時間制限がありません）。Pro / Max で放置後にこうなった場合は、5時間枠がリセットされ、Claude Code が JSON からその枠を外したためです。次の応答で再び表示されます |
 | Fable の週制限が表示されない | Claude Code（v2.1.322 時点）がステータスラインの JSON に含めていないためです。`/usage` で確認してください |
 | Claude Code を v2.1.336 以降に上げたら、コンテキスト使用率が急に上がった / `⚠ 70%+` が早く出る | `used_percentage` が auto-compact window に対する割合に変わったためです（1M のモデルの既定は 400K）。ウィンドウ全体に対する割合で見たい場合は `CCSL_CTX_BASIS=full` を指定してください（[コンテキスト使用率の基準](#コンテキスト使用率の基準)） |
+| 新しいモデルに切り替えたら、コンテキスト使用率が急に上がった / `⚠ 70%+` が早く出る | `/autocompact` で保存した window は新しいモデルに引き継がれず、既定（1M のモデルは 400K）に戻るためです。表示だけでなく、自動 compaction も早く起きます。引数なしの `/autocompact` で今の値を確認し、必要なら `/autocompact 900k` のように設定し直してください（[コンテキスト使用率の基準](#コンテキスト使用率の基準)） |
 | compaction の後に `--resume` で再開すると、使用率が compaction 前の高い値に戻る / `⚠ 70%+` が出る | Claude Code 側の不具合です（[anthropics/claude-code#114224](https://github.com/anthropics/claude-code/issues/114224)）。最初の応答が届くと正しい値に戻ります（[コンテキスト使用率が分からないとき](#コンテキスト使用率が分からないとき)） |
 | しばらく放置すると `↺ compacted` になる | idle compaction で会話が要約された直後の表示です。次の応答で実際の使用率に戻ります（[コンテキスト使用率が分からないとき](#コンテキスト使用率が分からないとき)） |
 | PR 番号がリンクにならない / 変な文字が出る | ターミナルが OSC 8 ハイパーリンクに対応していない可能性があります。`CCSL_LINKS=0` で普通の文字表示にできます |
